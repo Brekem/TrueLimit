@@ -95,6 +95,9 @@ On shared CI machines only the math checks are required; the timing runs are inf
   the right rate yourself in those cases.
 - On Windows before 10 (1803) there is no high-resolution timer: TrueLimit falls back to a 1 ms system timer and a
   longer busy wait, so pacing is less exact there.
+- **macOS is not verified on real hardware.** It builds and passes the math checks in CI, but GitHub's macOS virtual
+  machines oversleep badly (a 5 ms sleep took ~14 ms on average, up to 28 ms), so the timing runs there can't judge
+  TrueLimit. Linux and Windows CI machines pace correctly (30.0 real + 30.0 generated). Reports from real Macs welcome.
 - If your frame generator already paces itself with V-Sync (some FSR 3 setups halve the game's rate on their own),
   measure before stacking both: two limiters can add a little input latency.
 - 30 real + 30 generated looks like 60 but responds like 30. Frame generation feels best from ~60 real fps.
