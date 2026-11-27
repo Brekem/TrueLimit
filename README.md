@@ -14,10 +14,13 @@ generated = 120, which fights V-Sync and stutters. With TrueLimit, a 60 fps limi
   (`over_half_generated`) so the game can turn it down.
 - Precise pacing: high-resolution timer plus a short busy wait (`spin_ms`, set 0 for a low-power mode), re-anchoring
   after hitches (no burst of fast frames).
-- Stats over the last 1000 real frames: real, generated and on-screen fps, 1% low, jitter. Safe to read from another
-  thread.
+- Stats safe to read from another thread: real, generated and on-screen fps over the last second (reacts to scene
+  changes), 1% low and jitter over the last 1000 frames. Generated fps is marked as an estimate unless you report the
+  real count.
 - Warns when the machine can't hold the target, judged by its slow frames (95th percentile), not the average, and
-  suggests a target it can hold evenly (60 Hz: 60 → 30 → 20).
+  suggests a target it can hold evenly (60 Hz: 60 → 30 → 20). Call `BeforePresent()` so time blocked on V-Sync isn't
+  counted as work; without it, and with V-Sync on, it gives no verdict instead of a wrong one.
+- `Configure()` can be called every frame; it only resets when the values change.
 
 ## Quick start
 
@@ -34,8 +37,10 @@ c.refresh_hz = tl::DetectRefreshHz();
 pacer.Configure(c);
 
 while (running) {
-    pacer.Wait();   // start of every real frame
+    pacer.Wait();            // start of every real frame
     UpdateAndRender();
+    pacer.BeforePresent();   // optional, right before Present
+    Present();
 }
 ```
 
@@ -49,7 +54,7 @@ build_test.bat                                                        (Windows, 
 c++ -std=c++17 -O2 -pthread -Iinclude tests/simulate.cpp -o simulate  (Linux/macOS)
 ```
 
-The test checks the math and runs a fake game loop. Sample run on Windows (MSVC 2022, 60 Hz display), 30/30 passed:
+The test checks the math and runs a fake game loop. Sample run on Windows (MSVC 2022, 60 Hz display), all checks passed:
 
 ```
 limit 60 + V-Sync, 2x, work 10-20 ms: 60.0 on screen (30.0 real + 30.0 generated), jitter 0.01 ms
@@ -61,8 +66,15 @@ after a 200 ms hitch, shortest of the next 10 frames: 33.3 ms
 
 ## Honest limits
 - It decides **when real frames start**; it doesn't generate frames or change how a generator works.
-- The tests use fake CPU work. They don't prove the frames reach the screen evenly when the GPU is the bottleneck;
-  that has to be measured in a real game.
+- The tests use fake CPU work and the same clock the pacer uses: the tiny jitter numbers show the waiting is precise,
+  not that frames reach the screen evenly. That has to be measured in a real game, especially when the GPU is the
+  bottleneck.
+- In Unreal (and most engines with a built-in limiter) the practical part is the math: set the engine's limit to
+  `RealFrameTarget()`. The precise `Wait()` pacing matters most for custom engines and loops.
+- `DetectRefreshHz()` reads the primary display only; on variable-refresh (G-Sync/FreeSync) monitors it returns the
+  maximum rate. Pass the right rate yourself in those cases.
+- On Windows before 10 (1803) there is no high-resolution timer: TrueLimit falls back to a 1 ms system timer and a
+  longer busy wait, so pacing is less exact there.
 - If your frame generator already paces itself with V-Sync (some FSR 3 setups halve the game's rate on their own),
   measure before stacking both: two limiters can add a little input latency.
 - 30 real + 30 generated looks like 60 but responds like 30. Frame generation feels best from ~60 real fps.

@@ -1,4 +1,4 @@
-// TrueLimit: a frame limiter that understands frame generation.
+// TrueLimit: a frame limiter that understands frame generation. By Brekem.
 //
 // Frame generation (FSR 3, XeFG, DLSS-G, Lossless Scaling...) adds frames between the real ones. Most frame limiters
 // only cap the real frames, so "60 fps limit + frame generation" ends up as 60 real + 60 generated = 120, which fights
@@ -18,10 +18,12 @@
 //     tl::Config c;
 //     c.target_fps = 60; c.multiplier = 2; c.vsync = true;
 //     c.refresh_hz = tl::DetectRefreshHz();   // exact rate, e.g. 59.94; pass your own on non-Windows platforms
-//     pacer.Configure(c);
+//     pacer.Configure(c);                     // calling it every frame with the same values is fine
 //     while (running) {
-//         pacer.Wait();          // at the start of every REAL frame, before reading input
-//         UpdateAndRender();     // the frame generator adds its frame on present
+//         pacer.Wait();            // at the start of every REAL frame, before reading input
+//         UpdateAndRender();
+//         pacer.BeforePresent();   // optional, right before Present/SwapBuffers: makes the "can't hold" check
+//         Present();               //   ignore time spent blocked on V-Sync
 //     }
 //     tl::Stats s = pacer.GetStats();   // safe to call from another thread
 //
@@ -47,8 +49,8 @@ namespace tl
         /** Whether V-Sync is on. With V-Sync the screen output is capped to the refresh rate. */
         bool vsync = false;
         /**
-         * Exact monitor refresh rate in Hz (59.94 is not 60: rounding it causes a periodic stutter with V-Sync).
-         * Only used when vsync is true; 0 = unknown. See DetectRefreshHz().
+         * Exact refresh rate in Hz of the display the game is on (59.94 is not 60: rounding it causes a periodic
+         * stutter with V-Sync). Only used when vsync is true; 0 = unknown. See DetectRefreshHz().
          */
         double refresh_hz = 0.0;
         /**
@@ -60,27 +62,37 @@ namespace tl
 
     struct Stats
     {
-        /** Real (rendered) frames per second over the recent window. */
+        // Recent: the last ~1 second of real frames, so these react quickly to a scene change.
+        /** Real (rendered) frames per second. */
         double real_fps = 0.0;
-        /** Generated frames per second: reported ones if you call ReportGenerated, else real_fps * (multiplier - 1). */
+        /** Generated frames per second. Reported ones if you call ReportGenerated, else an estimate (see below). */
         double generated_fps = 0.0;
+        /** True when generated_fps is real_fps * (multiplier - 1), not counted: the generator may not be working. */
+        bool generated_is_estimate = true;
         /** real_fps + generated_fps: what reaches the screen. */
         double output_fps = 0.0;
         /** Average real-frame interval in milliseconds. */
         double frame_ms = 0.0;
-        /** 1% low of the real frame rate (average fps of the slowest 1% of intervals). */
-        double one_percent_low_fps = 0.0;
-        /** Standard deviation of the real-frame interval in milliseconds. Lower = smoother. */
-        double jitter_ms = 0.0;
         /** Real frames per second the pacer is aiming for. 0 = uncapped. */
         double real_target_fps = 0.0;
         /** False when the slow frames (95th percentile of the game's own work) don't fit in the real frame period. */
         bool holding_target = true;
+        /**
+         * Whether holding_target is based on a measurement. False with V-Sync on and no BeforePresent() calls: time
+         * blocked on V-Sync can't be told apart from work, so no verdict is given (holding_target stays true).
+         */
+        bool work_measured = false;
         /** When holding_target is false: a lower screen target this machine can hold evenly. 0 = none. */
         double suggested_target_fps = 0.0;
         /** True when reported generated frames outnumber real ones: over 50% of the screen is generated. */
         bool over_half_generated = false;
-        /** Real frames in the window the stats come from (up to 1000). */
+
+        // Long: the last 1000 real frames, for steadier numbers.
+        /** 1% low of the real frame rate (average fps of the slowest 1% of intervals). */
+        double one_percent_low_fps = 0.0;
+        /** Standard deviation of the real-frame interval in milliseconds. Lower = smoother. */
+        double jitter_ms = 0.0;
+        /** Real frames in the long window. */
         int samples = 0;
     };
 
@@ -103,7 +115,11 @@ namespace tl
      */
     double SuggestTarget(const Config& config, double achievable_real_fps);
 
-    /** Exact refresh rate of the primary display (Windows, from the compositor; e.g. 59.94). 0 if unknown. */
+    /**
+     * Exact refresh rate of the PRIMARY display on Windows (from the compositor, e.g. 59.94). 0 if unknown.
+     * If the game runs on another monitor, pass that monitor's rate yourself. On variable-refresh (G-Sync/FreeSync)
+     * displays this is the maximum rate.
+     */
     double DetectRefreshHz();
 
     class Pacer
@@ -114,7 +130,7 @@ namespace tl
         Pacer(const Pacer&) = delete;
         Pacer& operator=(const Pacer&) = delete;
 
-        /** Sets the targets. Safe to call any time and from any thread. */
+        /** Sets the targets. Any thread, any time; calling it again with the same values does nothing. */
         void Configure(const Config& config);
         Config GetConfig() const;
 
@@ -124,6 +140,9 @@ namespace tl
          */
         void Wait();
 
+        /** Optional, right before Present/SwapBuffers on the Wait() thread: marks where the game's own work ends. */
+        void BeforePresent();
+
         /** Optional: frames the generator actually generated since the last call. Any thread. */
         void ReportGenerated(int count);
 
@@ -132,24 +151,32 @@ namespace tl
 
     private:
         static constexpr int kWindow = 1000;
+        static constexpr double kRecentMs = 1000.0;
 
         void SleepUntil(int64_t deadline_ticks, int64_t spin_ticks);
+        void ResetLocked();
 
-        mutable std::mutex mutex_;     // guards everything below except timer_
+        mutable std::mutex mutex_;     // guards everything below except the timer fields
         Config config_;
+        bool configured_ = false;
         int64_t period_ticks_ = 0;     // 0 = uncapped
         int64_t spin_ticks_ = 0;
         int64_t next_deadline_ = 0;
         int64_t last_wait_end_ = 0;
+        int64_t present_mark_ = 0;
         std::vector<int64_t> intervals_;
         std::vector<int64_t> work_;
+        std::vector<uint8_t> work_marked_;
+        std::vector<int32_t> generated_;
         int count_ = 0;
         int head_ = 0;
-        int64_t reported_generated_ = 0;
-        int64_t reported_since_ = 0;
+        int64_t pending_generated_ = 0;
         bool use_reported_ = false;
 
-        void* timer_ = nullptr;        // Windows high-resolution waitable timer (used only by the Wait() thread)
+        // Timer (used only by the Wait() thread).
+        void* timer_ = nullptr;        // Windows waitable timer
+        bool high_res_timer_ = true;   // false on Windows before 10 (1803): coarser timer, longer busy wait
+        void* winmm_ = nullptr;
     };
 }
 
@@ -198,6 +225,12 @@ namespace tl
         inline int64_t MsToTicks(double ms) { return static_cast<int64_t>(TicksPerSecond() * ms / 1000.0); }
 
         inline double TicksToMs(int64_t ticks) { return static_cast<double>(ticks) * 1000.0 / TicksPerSecond(); }
+
+        inline bool SameConfig(const Config& a, const Config& b)
+        {
+            return a.target_fps == b.target_fps && a.multiplier == b.multiplier && a.vsync == b.vsync &&
+                a.refresh_hz == b.refresh_hz && a.spin_ms == b.spin_ms;
+        }
     }
 
     int EffectiveMultiplier(const Config& c)
@@ -275,13 +308,28 @@ namespace tl
         return 0.0;
     }
 
-    Pacer::Pacer() : intervals_(kWindow), work_(kWindow)
+    Pacer::Pacer() : intervals_(kWindow), work_(kWindow), work_marked_(kWindow), generated_(kWindow)
     {
 #if defined(_WIN32)
         timer_ = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
         if (!timer_)
         {
-            timer_ = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);   // older Windows
+            // Windows before 10 (1803): plain timer with 1 ms system timer resolution, and a longer busy wait.
+            high_res_timer_ = false;
+            timer_ = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
+            if (HMODULE winmm = LoadLibraryW(L"winmm.dll"))
+            {
+                using Fn = UINT(WINAPI*)(UINT);
+                if (auto begin = reinterpret_cast<Fn>(reinterpret_cast<void*>(GetProcAddress(winmm, "timeBeginPeriod"))))
+                {
+                    begin(1);
+                    winmm_ = winmm;
+                }
+                else
+                {
+                    FreeLibrary(winmm);
+                }
+            }
         }
 #endif
         Configure(Config{});
@@ -294,24 +342,50 @@ namespace tl
         {
             CloseHandle(static_cast<HANDLE>(timer_));
         }
+        if (winmm_)
+        {
+            using Fn = UINT(WINAPI*)(UINT);
+            if (auto end = reinterpret_cast<Fn>(reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(winmm_), "timeEndPeriod"))))
+            {
+                end(1);
+            }
+            FreeLibrary(static_cast<HMODULE>(winmm_));
+        }
 #endif
+    }
+
+    void Pacer::ResetLocked()
+    {
+        next_deadline_ = 0;   // re-anchor on the next Wait()
+        count_ = 0;
+        head_ = 0;
+        present_mark_ = 0;
+        pending_generated_ = 0;
+        use_reported_ = false;
     }
 
     void Pacer::Configure(const Config& config)
     {
+        Config clean = config;
+        clean.multiplier = EffectiveMultiplier(clean);
+        clean.spin_ms = std::max(0.0, clean.spin_ms);
+
         std::lock_guard<std::mutex> lock(mutex_);
-        config_ = config;
-        config_.multiplier = EffectiveMultiplier(config_);
-        config_.spin_ms = std::max(0.0, config_.spin_ms);
+        if (configured_ && detail::SameConfig(clean, config_))
+        {
+            return;   // same values (e.g. called every frame): keep pacing and stats going
+        }
+        configured_ = true;
+        config_ = clean;
         const double real = RealFrameTarget(config_);
         period_ticks_ = real > 0.0 ? static_cast<int64_t>(detail::TicksPerSecond() / real) : 0;
-        spin_ticks_ = detail::MsToTicks(config_.spin_ms);
-        next_deadline_ = 0;   // re-anchor on the next Wait()
-        count_ = 0;
-        head_ = 0;
-        use_reported_ = false;
-        reported_generated_ = 0;
-        reported_since_ = 0;
+        double spin = config_.spin_ms;
+        if (!high_res_timer_ && spin > 0.0)
+        {
+            spin = std::max(spin, 2.0);
+        }
+        spin_ticks_ = detail::MsToTicks(spin);
+        ResetLocked();
     }
 
     Config Pacer::GetConfig() const
@@ -378,82 +452,101 @@ namespace tl
         std::lock_guard<std::mutex> lock(mutex_);
         if (last_wait_end_)
         {
+            const bool marked = present_mark_ > last_wait_end_ && present_mark_ <= work_start;
             intervals_[head_] = now - last_wait_end_;
-            work_[head_] = work_start - last_wait_end_;
+            work_[head_] = (marked ? present_mark_ : work_start) - last_wait_end_;
+            work_marked_[head_] = marked ? 1 : 0;
+            generated_[head_] = static_cast<int32_t>(std::min<int64_t>(pending_generated_, INT32_MAX));
             head_ = (head_ + 1) % kWindow;
             count_ = std::min(count_ + 1, kWindow);
         }
+        pending_generated_ = 0;
+        present_mark_ = 0;
         last_wait_end_ = now;
+    }
+
+    void Pacer::BeforePresent()
+    {
+        const int64_t now = detail::Now();
+        std::lock_guard<std::mutex> lock(mutex_);
+        present_mark_ = now;
     }
 
     void Pacer::ReportGenerated(int count)
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!use_reported_)
-        {
-            use_reported_ = true;
-            reported_since_ = detail::Now();
-            reported_generated_ = 0;
-        }
-        reported_generated_ += std::max(0, count);
+        use_reported_ = true;
+        pending_generated_ += std::max(0, count);
     }
 
     Stats Pacer::GetStats() const
     {
-        // Copy under the lock, compute outside it.
+        // Copy under the lock (newest frame first), compute outside it.
+        struct Frame { double ms; double work_ms; bool marked; int generated; };
         Config config;
-        std::vector<double> ms, work_ms;
+        std::vector<Frame> frames;
         bool use_reported = false;
-        int64_t reported = 0, reported_since = 0;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             config = config_;
-            ms.reserve(count_);
-            work_ms.reserve(count_);
-            for (int i = 0; i < count_; ++i)
-            {
-                ms.push_back(detail::TicksToMs(intervals_[i]));
-                work_ms.push_back(detail::TicksToMs(work_[i]));
-            }
             use_reported = use_reported_;
-            reported = reported_generated_;
-            reported_since = reported_since_;
+            frames.reserve(count_);
+            for (int k = 0; k < count_; ++k)
+            {
+                const int i = (head_ - 1 - k + kWindow) % kWindow;
+                frames.push_back({ detail::TicksToMs(intervals_[i]), detail::TicksToMs(work_[i]), work_marked_[i] != 0, generated_[i] });
+            }
         }
 
         Stats s;
         s.real_target_fps = RealFrameTarget(config);
-        s.samples = static_cast<int>(ms.size());
-        if (ms.empty())
+        s.samples = static_cast<int>(frames.size());
+        s.generated_is_estimate = !use_reported;
+        if (frames.empty())
         {
             return s;
         }
 
-        double sum = 0.0, sum_sq = 0.0;
-        for (double v : ms)
+        // Long window: jitter and 1% low.
         {
-            sum += v;
-            sum_sq += v * v;
+            double sum = 0.0, sum_sq = 0.0;
+            std::vector<double> sorted;
+            sorted.reserve(frames.size());
+            for (const Frame& f : frames)
+            {
+                sum += f.ms;
+                sum_sq += f.ms * f.ms;
+                sorted.push_back(f.ms);
+            }
+            const double n = static_cast<double>(frames.size());
+            const double mean = sum / n;
+            s.jitter_ms = std::sqrt(std::max(0.0, sum_sq / n - mean * mean));
+            std::sort(sorted.begin(), sorted.end());
+            const size_t slow = std::max<size_t>(1, sorted.size() / 100);
+            double slow_sum = 0.0;
+            for (size_t i = sorted.size() - slow; i < sorted.size(); ++i)
+            {
+                slow_sum += sorted[i];
+            }
+            s.one_percent_low_fps = slow_sum > 0.0 ? 1000.0 * static_cast<double>(slow) / slow_sum : 0.0;
         }
-        const double n = static_cast<double>(ms.size());
-        const double mean = sum / n;
-        s.frame_ms = mean;
-        s.real_fps = mean > 0.0 ? 1000.0 / mean : 0.0;
-        s.jitter_ms = std::sqrt(std::max(0.0, sum_sq / n - mean * mean));
 
-        std::sort(ms.begin(), ms.end());
-        const size_t slow = std::max<size_t>(1, ms.size() / 100);
-        double slow_sum = 0.0;
-        for (size_t i = ms.size() - slow; i < ms.size(); ++i)
+        // Recent window: the newest frames adding up to ~1 second (at least 5).
+        size_t recent = 0;
+        double recent_ms = 0.0;
+        int64_t recent_generated = 0;
+        while (recent < frames.size() && (recent_ms < kRecentMs || recent < 5))
         {
-            slow_sum += ms[i];
+            recent_ms += frames[recent].ms;
+            recent_generated += frames[recent].generated;
+            ++recent;
         }
-        s.one_percent_low_fps = slow_sum > 0.0 ? 1000.0 * static_cast<double>(slow) / slow_sum : 0.0;
-
+        s.frame_ms = recent_ms / static_cast<double>(recent);
+        s.real_fps = recent_ms > 0.0 ? 1000.0 * static_cast<double>(recent) / recent_ms : 0.0;
         if (use_reported)
         {
-            const double secs = static_cast<double>(detail::Now() - reported_since) / detail::TicksPerSecond();
-            s.generated_fps = secs > 0.0 ? static_cast<double>(reported) / secs : 0.0;
-            s.over_half_generated = s.generated_fps > s.real_fps * 1.05;
+            s.generated_fps = recent_ms > 0.0 ? 1000.0 * static_cast<double>(recent_generated) / recent_ms : 0.0;
+            s.over_half_generated = recent_generated > static_cast<int64_t>(recent) + static_cast<int64_t>(recent) / 20;
         }
         else
         {
@@ -461,17 +554,28 @@ namespace tl
         }
         s.output_fps = s.real_fps + s.generated_fps;
 
-        // Can the game keep up? Judge by its slow frames (95th percentile of work), not the average, so a game that
-        // is fine on average but hitches every few frames is reported too.
+        // Can the game keep up? Judge by its slow frames (95th percentile of work), not the average. Marked frames
+        // (BeforePresent) exclude time blocked on Present; without marks that time can't be separated from work, so
+        // with V-Sync on no verdict is given.
         if (s.real_target_fps > 0.0)
         {
-            std::sort(work_ms.begin(), work_ms.end());
-            const double p95 = work_ms[std::min(work_ms.size() - 1, static_cast<size_t>(static_cast<double>(work_ms.size()) * 0.95))];
-            const double period_ms = 1000.0 / s.real_target_fps;
-            if (p95 > period_ms * 1.02)
+            std::vector<double> marked, unmarked;
+            for (size_t k = 0; k < recent; ++k)
             {
-                s.holding_target = false;
-                s.suggested_target_fps = SuggestTarget(config, 1000.0 / p95);
+                (frames[k].marked ? marked : unmarked).push_back(frames[k].work_ms);
+            }
+            std::vector<double>* work = !marked.empty() ? &marked : (!config.vsync ? &unmarked : nullptr);
+            if (work && !work->empty())
+            {
+                s.work_measured = true;
+                std::sort(work->begin(), work->end());
+                const double p95 = (*work)[std::min(work->size() - 1, static_cast<size_t>(static_cast<double>(work->size()) * 0.95))];
+                const double period_ms = 1000.0 / s.real_target_fps;
+                if (p95 > period_ms * 1.02)
+                {
+                    s.holding_target = false;
+                    s.suggested_target_fps = SuggestTarget(config, 1000.0 / p95);
+                }
             }
         }
         return s;

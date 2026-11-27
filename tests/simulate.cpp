@@ -44,6 +44,9 @@ namespace
         double slow_ms = 0.0;
         double hitch_ms = 0.0;       // one long frame halfway through
         double* min_interval_after_hitch = nullptr;
+        bool mark_present = false;       // call BeforePresent() after the work
+        double present_block_ms = 0.0;   // simulated time blocked in Present (V-Sync)
+        const tl::Config* configure_each_frame = nullptr;
     };
 
     tl::Stats Run(tl::Pacer& pacer, const RunOptions& o)
@@ -56,6 +59,10 @@ namespace
         int after_hitch = 0;
         for (int frame = 1; std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < o.seconds; ++frame)
         {
+            if (o.configure_each_frame)
+            {
+                pacer.Configure(*o.configure_each_frame);
+            }
             pacer.Wait();
             const auto now = std::chrono::steady_clock::now();
             const double interval = std::chrono::duration<double, std::milli>(now - last).count();
@@ -77,6 +84,11 @@ namespace
             {
                 Work(dist(rng));
             }
+            if (o.mark_present)
+            {
+                pacer.BeforePresent();
+            }
+            Work(o.present_block_ms);
         }
         return pacer.GetStats();
     }
@@ -169,6 +181,7 @@ int main()
         o.seconds = 2.0;
         o.work_min_ms = 44.0;
         o.work_max_ms = 46.0;
+        o.mark_present = true;
         const tl::Stats s = Run(pacer, o);
         Print("slow machine (45 ms every frame)", s);
         Check(!s.holding_target, "reports it can't hold 30 real");
@@ -182,6 +195,7 @@ int main()
         o.work_max_ms = 11.0;
         o.slow_every = 10;
         o.slow_ms = 45.0;
+        o.mark_present = true;
         const tl::Stats s = Run(pacer, o);
         Print("fine on average, but every 10th frame takes 45 ms", s);
         Check(!s.holding_target, "reports the hitches (judged by slow frames, not the average)");
@@ -213,6 +227,7 @@ int main()
                     ++reads;
                 }
                 pacer.ReportGenerated(1);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));   // ~1000 reads/s: far more than a HUD
             }
         });
         RunOptions o;
@@ -220,8 +235,81 @@ int main()
         const tl::Stats s = Run(pacer, o);
         done = true;
         reader.join();
-        std::printf("      %d stats reads from another thread during the run\n", reads.load());
-        Check(reads > 100 && Near(s.real_fps, 30.0, 0.6), "stats from another thread while pacing (no crash, pacing intact)");
+        std::printf("      %d stats reads from another thread during the run, %.1f real fps\n", reads.load(), s.real_fps);
+        Check(reads > 50 && Near(s.real_fps, 30.0, 0.6), "stats from another thread while pacing (no crash, pacing intact)");
+    }
+
+    std::printf("\nFixes from the second review\n");
+    {
+        tl::Pacer pacer;
+        const Config c{ 60, 2, true, 60 };
+        RunOptions o;
+        o.seconds = 2.0;
+        o.configure_each_frame = &c;
+        const tl::Stats s = Run(pacer, o);
+        Print("Configure() called every frame with the same values", s);
+        Check(Near(s.real_fps, 30.0, 0.6) && s.samples > 50, "still limits to 30 and keeps its stats");
+    }
+    {
+        tl::Pacer pacer;
+        pacer.Configure(Config{ 60, 2, true, 60 });
+        RunOptions o;
+        o.seconds = 2.0;
+        o.work_min_ms = 9.0;
+        o.work_max_ms = 11.0;
+        o.present_block_ms = 20.0;   // blocked on V-Sync, not real work
+        const tl::Stats unmarked = Run(pacer, o);
+        Print("V-Sync, 10 ms work + 20 ms blocked in Present, no BeforePresent", unmarked);
+        Check(!unmarked.work_measured && unmarked.holding_target, "no false 'can't hold' without marks");
+
+        tl::Pacer marked_pacer;
+        marked_pacer.Configure(Config{ 60, 2, true, 60 });
+        o.mark_present = true;
+        const tl::Stats marked = Run(marked_pacer, o);
+        Print("same with BeforePresent", marked);
+        Check(marked.work_measured && marked.holding_target, "measures only the real work (10 ms): holding");
+    }
+    {
+        tl::Pacer pacer;
+        pacer.Configure(Config{ 60, 2, false, 0 });
+        for (int i = 0; i < 90; ++i)   // 3 s at 2x
+        {
+            pacer.Wait();
+            pacer.ReportGenerated(1);
+            Work(10.0);
+        }
+        const bool before = pacer.GetStats().over_half_generated;
+        for (int i = 0; i < 35; ++i)   // then about 1 s at 3x
+        {
+            pacer.Wait();
+            pacer.ReportGenerated(2);
+            Work(10.0);
+        }
+        const tl::Stats s = pacer.GetStats();
+        Print("3 s at 2x, then 1 s at 3x", s);
+        Check(!before && s.over_half_generated, "the 50% flag reacts within about a second");
+        Check(!s.generated_is_estimate, "counted generated frames are not marked as an estimate");
+        tl::Pacer plain;
+        plain.Configure(Config{ 60, 2, false, 0 });
+        RunOptions o;
+        o.seconds = 0.5;
+        Check(Run(plain, o).generated_is_estimate, "without reports, generated frames are marked as an estimate");
+    }
+    {
+        tl::Pacer pacer;
+        pacer.Configure(Config{ 120, 2, false, 0 });   // 60 real: 16.7 ms per frame
+        RunOptions slow;
+        slow.seconds = 1.5;
+        slow.work_min_ms = 24.0;
+        slow.work_max_ms = 26.0;
+        Run(pacer, slow);
+        RunOptions fast;
+        fast.seconds = 2.5;
+        fast.work_min_ms = 4.0;
+        fast.work_max_ms = 6.0;
+        const tl::Stats s = Run(pacer, fast);
+        Print("1.5 s of a heavy scene, then 2.5 s of a light one", s);
+        Check(s.holding_target && Near(s.real_fps, 60.0, 1.2), "warning clears once the heavy scene is over");
     }
 
     std::printf("\n%s (%d failed)\n", failures == 0 ? "ALL PASSED" : "SOME FAILED", failures);

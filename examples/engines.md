@@ -29,7 +29,9 @@ void GameLoop()
         pacer.Wait();        // before input, so input is as fresh as possible
         PollInput();
         Update();
-        Render();            // the frame generator adds its frame(s) on present
+        Render();
+        pacer.BeforePresent();   // optional: keeps V-Sync blocking out of the "can't hold" check
+        Present();           // the frame generator adds its frame on present
     }
 }
 ```
