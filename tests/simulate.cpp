@@ -160,7 +160,11 @@ int main(int argc, char** argv)
     Check(std::string(TRUELIMIT_VERSION) == "0.2.0", "version macro");
     const double hz = tl::DetectRefreshHz();
     std::printf("      this PC's display: %.3f Hz\n", hz);
+#if defined(_WIN32)
     Check(hz > 20.0 && hz < 1000.0, "detects the refresh rate");
+#else
+    Check(hz == 0.0, "reports 0 (unknown) outside Windows: the game passes its own rate");
+#endif
 
     if (math_only)
     {
