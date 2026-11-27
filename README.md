@@ -81,8 +81,9 @@ PresentMon (Intel, MIT) isn't included; get it from github.com/GameTechDev/Prese
 build_test.bat                                                        (Windows: MSVC, C API DLL, clang)
 c++ -std=c++17 -O2 -pthread -Iinclude tests/simulate.cpp -o simulate  (Linux/macOS)
 ```
-GitHub Actions builds on Windows, Linux (gcc, clang) and macOS. On shared CI machines only the math checks are
-required; the timing runs are informative.
+A GitHub Actions setup for Windows, Linux (gcc, clang) and macOS is in `ci/github-actions-ci.yml` (it goes in
+`.github/workflows/` once enabled). On shared CI machines only the math checks are required; the timing runs are
+informative. Linux and macOS builds haven't run yet.
 
 ## Honest limits
 - It decides **when real frames start**; it doesn't generate frames or change how a generator works.
