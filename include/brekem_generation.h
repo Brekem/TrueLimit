@@ -3,7 +3,8 @@
 // Frame generation (FSR 3, XeFG, DLSS-G, Lossless Scaling...) makes extra frames between the real ones. Most frame
 // limiters only cap the real frames, so "60 fps limit + frame generation" ends up as 60 real + 60 generated = 120,
 // which fights V-Sync and stutters. Brekem Generation caps the REAL frames at (output target / multiplier), so a 60 fps
-// limit with 2x frame generation gives 30 real + 30 generated, evenly paced.
+// limit with 2x frame generation gives 30 real + 30 generated, evenly paced. Generated frames are never allowed to be
+// more than half of what's on screen (multipliers above 2x are treated as 2x).
 //
 // Single header, C++17, no dependencies. In ONE .cpp file:
 //     #define BREKEM_GENERATION_IMPLEMENTATION
@@ -33,7 +34,10 @@ namespace bkgen
     {
         /** Frames per second you want on screen (the game's frame limit). 0 = no limit (only V-Sync, if on). */
         double target_fps = 60.0;
-        /** Frames shown per real frame: 1 = frame generation off, 2 = one generated per real, 3 = two, ... */
+        /**
+         * Frames shown per real frame: 1 = frame generation off, 2 = one generated per real. Anything above 2 is treated
+         * as 2: Brekem Generation never lets generated frames be more than half of what's on screen.
+         */
         int multiplier = 2;
         /** Whether V-Sync is on. With V-Sync the screen output is capped to the refresh rate. */
         bool vsync = false;
@@ -61,7 +65,18 @@ namespace bkgen
         bool holding_target = true;
         /** When holding_target is false: a lower screen target that this machine can hold evenly. 0 = none. */
         double suggested_target_fps = 0.0;
+        /**
+         * True when the frame generator reported (ReportGenerated) more generated than real frames, i.e. over 50% of
+         * the screen is generated. Turn its multi-frame mode down to 2x.
+         */
+        bool over_half_generated = false;
     };
+
+    /** Most frames shown per real frame: 2 = at most half of the screen is generated. */
+    constexpr int kMaxMultiplier = 2;
+
+    /** The multiplier actually used: config.multiplier clamped to 1..kMaxMultiplier. */
+    int EffectiveMultiplier(const Config& config);
 
     /** The screen target after V-Sync is applied. 0 = uncapped. */
     double OutputTarget(const Config& config);
@@ -178,12 +193,17 @@ namespace bkgen
     double RealFrameTarget(const Config& c)
     {
         const double out = OutputTarget(c);
-        return out > 0.0 ? out / static_cast<double>(std::max(1, c.multiplier)) : 0.0;
+        return out > 0.0 ? out / static_cast<double>(EffectiveMultiplier(c)) : 0.0;
+    }
+
+    int EffectiveMultiplier(const Config& c)
+    {
+        return std::min(std::max(1, c.multiplier), kMaxMultiplier);
     }
 
     double SuggestTarget(const Config& c, double achievable_real_fps)
     {
-        const int m = std::max(1, c.multiplier);
+        const int m = EffectiveMultiplier(c);
         if (achievable_real_fps <= 0.0)
         {
             return 0.0;
@@ -228,7 +248,7 @@ namespace bkgen
     void Pacer::Configure(const Config& config)
     {
         config_ = config;
-        config_.multiplier = std::max(1, config_.multiplier);
+        config_.multiplier = EffectiveMultiplier(config_);
         const double real = RealFrameTarget(config_);
         period_ticks_ = real > 0.0 ? static_cast<int64_t>(detail::TicksPerSecond() / real) : 0;
         next_deadline_ = 0;   // re-anchor on the next Wait()
@@ -349,6 +369,7 @@ namespace bkgen
         {
             const double secs = static_cast<double>(detail::Now() - reported_since_) / tps;
             s.generated_fps = secs > 0.0 ? static_cast<double>(reported_generated_) / secs : 0.0;
+            s.over_half_generated = s.generated_fps > s.real_fps * 1.05;
         }
         else
         {

@@ -8,6 +8,7 @@ generated = 120, which fights V-Sync and stutters. With Brekem Generation, a 60 
 
 - Single C++17 header, no dependencies, MIT.
 - Caps real frames at `screen target / multiplier`, with V-Sync taken into account.
+- **Never more than 50% generated:** multipliers above 2x are treated as 2x, and it flags a generator that reports more.
 - Precise pacing: a high-resolution timer plus a short spin, re-anchoring after hitches (no burst of fast frames).
 - Stats: real, generated and on-screen fps, 1% low, jitter.
 - Tells you when the machine can't hold the target and suggests one it can hold evenly (60 Hz: 60 → 30 → 20).
@@ -40,8 +41,8 @@ c++ -std=c++17 -O2 -Iinclude tests/simulate.cpp -o simulate (Linux/macOS)
 The test checks the math and runs a fake game loop. Sample run on Windows (RTX 3050 PC, MSVC 2022):
 
 ```
-limit 60 + V-Sync, 2x, work 10-20 ms: 60.0 fps on screen (30.0 real + 30.0 generated), jitter 0.40 ms
-limit 120, 3x, work 8-18 ms: 120.0 fps on screen (40.0 real + 80.0 generated), jitter 0.72 ms
+limit 60 + V-Sync, 2x, work 10-20 ms: 60.0 fps on screen (30.0 real + 30.0 generated), jitter under 0.5 ms
+limit 120, 3x asked (capped to 2x): 119.2 fps on screen (59.6 real + 59.6 generated)
 slow machine (45 ms): NOT holding; suggested screen target 30.0
 after a 200 ms hitch, shortest of the next 10 frames: 33.2 ms
 ```

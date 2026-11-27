@@ -89,7 +89,9 @@ int main()
 
     std::printf("Math\n");
     Check(bkgen::RealFrameTarget(Config{ 60, 2, false, 0 }) == 30, "limit 60, 2x -> 30 real");
-    Check(bkgen::RealFrameTarget(Config{ 120, 3, false, 0 }) == 40, "limit 120, 3x -> 40 real");
+    Check(bkgen::RealFrameTarget(Config{ 120, 3, false, 0 }) == 60, "limit 120, 3x asked -> capped to 2x -> 60 real");
+    Check(bkgen::RealFrameTarget(Config{ 60, 4, true, 60 }) == 30, "4x asked is also capped: never over 50% generated");
+    Check(bkgen::EffectiveMultiplier(Config{ 60, 3, false, 0 }) == 2, "effective multiplier of 3x is 2");
     Check(bkgen::RealFrameTarget(Config{ 0, 2, true, 60 }) == 30, "no limit, V-Sync 60 Hz, 2x -> 30 real");
     Check(bkgen::RealFrameTarget(Config{ 144, 2, true, 60 }) == 30, "limit 144 but V-Sync 60 Hz, 2x -> 30 real");
     Check(bkgen::RealFrameTarget(Config{ 60, 1, false, 0 }) == 60, "generation off -> 60 real");
@@ -113,9 +115,23 @@ int main()
     {
         bkgen::Pacer pacer;
         pacer.Configure(Config{ 120, 3, false, 0 });
-        const bkgen::Stats s = Run(pacer, 3.0, 8.0, 18.0);
-        Print("limit 120, 3x, work 8-18 ms", s);
-        Check(Near(s.real_fps, 40.0, 0.8), "40 real fps");
+        const bkgen::Stats s = Run(pacer, 3.0, 6.0, 14.0);
+        Print("limit 120, 3x asked (capped to 2x), work 6-14 ms", s);
+        Check(Near(s.real_fps, 60.0, 1.2), "60 real fps");
+        Check(s.generated_fps <= s.real_fps, "generated is at most half of the screen");
+    }
+    {
+        bkgen::Pacer pacer;
+        pacer.Configure(Config{ 60, 2, false, 0 });
+        for (int i = 0; i < 30; ++i)
+        {
+            pacer.Wait();
+            pacer.ReportGenerated(2);   // a generator stuck in 3x mode
+            Work(10.0);
+        }
+        const bkgen::Stats s = pacer.GetStats();
+        Print("generator reports 2 generated per real frame", s);
+        Check(s.over_half_generated, "flags more than 50% generated");
     }
     {
         bkgen::Pacer pacer;

@@ -8,6 +8,7 @@ generación 2x dan **30 reales + 30 inventados = 60**, parejos.
 
 - Un solo archivo C++17 (`include/brekem_generation.h`), sin dependencias, licencia MIT.
 - Limita los cuadros reales a `meta de pantalla / multiplicador`, tomando en cuenta la sincronización vertical.
+- **Nunca más del 50% inventado:** si piden 3x o 4x se usa 2x, y avisa si el generador reporta más inventados que reales.
 - Ritmo preciso: temporizador de alta resolución más una espera corta al final; después de un tirón no recupera con
   una ráfaga de cuadros rápidos.
 - Cuenta reales, inventados y en pantalla, el 1% bajo y qué tan parejo va.
