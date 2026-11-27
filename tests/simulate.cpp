@@ -9,7 +9,9 @@
 #include <cmath>
 #include <cstdio>
 #include <random>
+#include <string>
 #include <thread>
+#include <vector>
 
 namespace
 {
@@ -47,7 +49,23 @@ namespace
         bool mark_present = false;       // call BeforePresent() after the work
         double present_block_ms = 0.0;   // simulated time blocked in Present (V-Sync)
         const tl::Config* configure_each_frame = nullptr;
+        std::vector<double>* intervals = nullptr;   // filled with every frame interval in ms
     };
+
+    // Share of frames whose interval is within tolerance_ms of target_ms. Robust to a rare OS hiccup, unlike stddev.
+    double ShareOnTime(const std::vector<double>& intervals, double target_ms, double tolerance_ms)
+    {
+        if (intervals.size() < 2)
+        {
+            return 0.0;
+        }
+        size_t on_time = 0;
+        for (size_t i = 1; i < intervals.size(); ++i)   // the first interval includes setup
+        {
+            on_time += std::fabs(intervals[i] - target_ms) <= tolerance_ms ? 1 : 0;
+        }
+        return static_cast<double>(on_time) / static_cast<double>(intervals.size() - 1);
+    }
 
     tl::Stats Run(tl::Pacer& pacer, const RunOptions& o)
     {
@@ -67,6 +85,10 @@ namespace
             const auto now = std::chrono::steady_clock::now();
             const double interval = std::chrono::duration<double, std::milli>(now - last).count();
             last = now;
+            if (o.intervals)
+            {
+                o.intervals->push_back(interval);
+            }
             if (hitched && ++after_hitch >= 2 && after_hitch <= 11 && o.min_interval_after_hitch)
             {
                 *o.min_interval_after_hitch = std::fmin(*o.min_interval_after_hitch, interval);
@@ -105,8 +127,10 @@ namespace
     }
 }
 
-int main()
+int main(int argc, char** argv)
 {
+    // --math-only: skip the timing runs (for shared CI machines, where scheduling noise makes timing checks unreliable).
+    const bool math_only = argc > 1 && std::string(argv[1]) == "--math-only";
     using tl::Config;
 
     std::printf("Math\n");
@@ -123,20 +147,41 @@ int main()
     Check(tl::SuggestTarget(Config{ 60, 2, true, 60 }, 22) == 30, "V-Sync 60 Hz, 2x, machine does 22 -> 30 on screen");
     Check(tl::SuggestTarget(Config{ 120, 2, true, 120 }, 45) == 60, "V-Sync 120 Hz, 2x, machine does 45 -> 60 on screen");
     Check(tl::SuggestTarget(Config{ 60, 2, false, 0 }, 22.7) == 44, "no V-Sync, 2x, machine does 22.7 -> 44 on screen");
+    {
+        Config vrr{ 0, 2, false, 144 };
+        vrr.vrr = true;
+        Check(Near(tl::VrrCap(60), 59.0, 1e-9) && Near(tl::VrrCap(120), 116.0, 1e-9), "VRR cap: 60 Hz -> 59, 120 Hz -> 116");
+        Check(Near(tl::RealFrameTarget(vrr), 138.24 / 2, 1e-9), "VRR 144 Hz, no limit, 2x -> 69.12 real (screen 138.24)");
+        vrr.target_fps = 100;
+        Check(tl::RealFrameTarget(vrr) == 50, "VRR 144 Hz, limit 100, 2x -> 50 real");
+        vrr.vsync = true;
+        Check(tl::SuggestTarget(vrr, 41.5) == 82, "VRR ignores the even-divisor rule: machine does 41.5 -> 82 on screen");
+    }
+    Check(std::string(TRUELIMIT_VERSION) == "0.2.0", "version macro");
     const double hz = tl::DetectRefreshHz();
     std::printf("      this PC's display: %.3f Hz\n", hz);
     Check(hz > 20.0 && hz < 1000.0, "detects the refresh rate");
+
+    if (math_only)
+    {
+        std::printf("\n%s (%d failed, timing runs skipped)\n", failures == 0 ? "ALL PASSED" : "SOME FAILED", failures);
+        return failures == 0 ? 0 : 1;
+    }
 
     std::printf("\nPacing (fake game, a few seconds each)\n");
     {
         tl::Pacer pacer;
         pacer.Configure(Config{ 60, 2, true, 60 });
         RunOptions o;
+        std::vector<double> intervals;
+        o.intervals = &intervals;
         const tl::Stats s = Run(pacer, o);
         Print("limit 60 + V-Sync, 2x, work 10-20 ms", s);
+        const double on_time = ShareOnTime(intervals, 1000.0 / 30.0, 0.5);
+        std::printf("      %.1f%% of frames within 0.5 ms of 33.33 ms\n", on_time * 100.0);
         Check(Near(s.real_fps, 30.0, 0.6), "30 real fps");
         Check(Near(s.output_fps, 60.0, 1.2), "60 on screen");
-        Check(s.jitter_ms < 1.5, "even pacing (jitter under 1.5 ms)");
+        Check(on_time >= 0.95, "even pacing (95% of frames within 0.5 ms)");
         Check(s.holding_target, "holding the target");
     }
     {
@@ -145,10 +190,14 @@ int main()
         c.spin_ms = 0.0;
         pacer.Configure(c);
         RunOptions o;
+        std::vector<double> intervals;
+        o.intervals = &intervals;
         const tl::Stats s = Run(pacer, o);
         Print("same, low-power mode (no busy wait)", s);
+        const double on_time = ShareOnTime(intervals, 1000.0 / 30.0, 2.0);
+        std::printf("      %.1f%% of frames within 2 ms of 33.33 ms\n", on_time * 100.0);
         Check(Near(s.real_fps, 30.0, 1.0), "about 30 real fps without busy waiting");
-        Check(s.jitter_ms < 2.5, "still even (jitter under 2.5 ms)");
+        Check(on_time >= 0.90, "still even (90% of frames within 2 ms)");
     }
     {
         tl::Pacer pacer;

@@ -100,3 +100,32 @@ void Apply(double targetFps, bool frameGen)
 - Frame generation feels best with at least ~60 real fps. 30 + 30 looks like 60 but still responds like 30; say so in
   your options menu.
 - TrueLimit doesn't change how frames are generated; it only decides when each real frame starts.
+
+## C API (C#, Godot GDExtension, Rust, ...)
+
+Build `src/truelimit_c.cpp` as a shared library (see the top of `include/truelimit_c.h`) and bind the functions.
+Untested sketch for Unity (C#):
+
+```csharp
+using System.Runtime.InteropServices;
+
+[StructLayout(LayoutKind.Sequential)]
+struct TlConfig { public double target_fps; public int multiplier; public int vsync; public double refresh_hz; public double spin_ms; public int vrr; }
+
+static class TrueLimit
+{
+    [DllImport("truelimit")] public static extern void tl_config_default(ref TlConfig c);
+    [DllImport("truelimit")] public static extern double tl_real_frame_target(ref TlConfig c);
+    [DllImport("truelimit")] public static extern double tl_detect_refresh_hz();
+}
+
+// var c = new TlConfig(); TrueLimit.tl_config_default(ref c);
+// c.multiplier = frameGen ? 2 : 1; c.vsync = 0; c.refresh_hz = TrueLimit.tl_detect_refresh_hz();
+// Application.targetFrameRate = (int)System.Math.Round(TrueLimit.tl_real_frame_target(ref c));
+```
+
+## Unreal plugin
+
+Instead of the snippet above, you can copy `unreal/TrueLimit` into your project's `Plugins` folder: it does the same
+automatically every frame. If you change `include/truelimit.h`, copy it to
+`unreal/TrueLimit/Source/TrueLimit/ThirdParty/` too.

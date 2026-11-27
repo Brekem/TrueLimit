@@ -23,6 +23,17 @@ dan **30 reales + 30 inventados = 60**, parejos.
 
 Ejemplos para tu propio bucle, Unreal, Godot y Unity en [examples/engines.md](examples/engines.md).
 
+**Qué trae el repositorio:**
+- `include/truelimit.h`: la librería en C++.
+- `include/truelimit_c.h` + `src/truelimit_c.cpp`: versión en C (y DLL) para C#, Godot, Rust y otros lenguajes.
+- `unreal/TrueLimit`: plugin para Unreal. Se copia a `Plugins`, se activa y funciona solo: lee el límite y la
+  sincronización vertical del juego, ve si la generación de FSR, XeFG o DLSS está prendida y ajusta `t.MaxFPS`.
+  Variables de consola: `tl.Enable`, `tl.Multiplier`, `tl.RefreshHz`.
+- `demo/`: programa de demostración para Windows (ESPACIO cambia entre el limitador típico y TrueLimit).
+- `tools/measure.ps1`: resume capturas de PresentMon de un juego real (lo que llega de verdad a la pantalla).
+- `docs/reporting-generated.md`: cómo pasarle el conteo real de cuadros inventados del FSR, XeFG o DLSS.
+- Monitores G-Sync/FreeSync: con `vrr = true` apunta un poco por debajo de la tasa máxima.
+
 **Límites honestos:** decide cuándo empieza cada cuadro real; no inventa cuadros. Las pruebas usan trabajo falso de
 CPU: que llegue parejo a la pantalla se mide en un juego de verdad. Si tu FSR ya frena el juego con la sincronización
 vertical, mide antes de usar los dos juntos. 30 + 30 se ve como 60 pero responde como 30. En Unreal lo práctico es la

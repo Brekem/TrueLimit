@@ -1,14 +1,29 @@
 # TrueLimit
 
-**A frame limiter that understands frame generation.** By Brekem.
+**A frame limiter that understands frame generation.** By Brekem. Version 0.2.0 ([changelog](CHANGELOG.md)).
 
 Turn on frame generation (FSR 3, XeFG, DLSS-G...) with a 60 fps limit in most games and you get 60 real + 60
 generated = 120, which fights V-Sync and stutters. With TrueLimit, a 60 fps limit and 2x frame generation give
 **30 real + 30 generated = 60**, evenly paced.
 
-- Single C++17 header (`include/truelimit.h`), no dependencies, MIT.
+| Typical limiter (simulated 2x frame generation) | TrueLimit |
+|---|---|
+| ![typical](docs/img/demo_typical.png) | ![TrueLimit](docs/img/demo_truelimit.png) |
+
+*From the included demo (`demo/demo_win32.cpp`), a fake game with 5-20 ms of work per frame. Bars are real-frame
+intervals; green = within 1 ms of the target.*
+
+## What's in it
+- **`include/truelimit.h`**: single C++17 header, no dependencies, MIT.
+- **`include/truelimit_c.h` + `src/truelimit_c.cpp`**: C API (and DLL / shared library) for C, C#, Godot, Rust...
+- **`unreal/TrueLimit`**: drop-in Unreal Engine plugin. Enable it and it works on its own (see below).
+- **`demo/`**: the Windows demo above (SPACE switches mode).
+- **`tools/measure.ps1`**: summarizes PresentMon captures of a real game (what actually reaches the screen).
+- **`docs/reporting-generated.md`**: how to feed the generator's real count (FSR, XeFG, DLSS-G).
+
+## Features
 - Caps real frames at `screen target / multiplier`, with V-Sync and the **exact** refresh rate (59.94 Hz is not 60;
-  `tl::DetectRefreshHz()` reads it on Windows).
+  `tl::DetectRefreshHz()` reads it on Windows), or under the variable-refresh range with `vrr` (G-Sync/FreeSync).
 - **The 50% rule:** it never plans for more than one generated frame per real frame (3x or 4x is treated as 2x). It
   can't stop a generator that is set to 3x on its own, but if you report generated frames it flags that case
   (`over_half_generated`) so the game can turn it down.
@@ -22,7 +37,7 @@ generated = 120, which fights V-Sync and stutters. With TrueLimit, a 60 fps limi
   counted as work; without it, and with V-Sync on, it gives no verdict instead of a wrong one.
 - `Configure()` can be called every frame; it only resets when the values change.
 
-## Quick start
+## Quick start (C++)
 
 ```cpp
 #define TRUELIMIT_IMPLEMENTATION   // in one .cpp
@@ -47,32 +62,37 @@ while (running) {
 If your engine already has a good limiter, just set it to `tl::RealFrameTarget(config)`.
 See [examples/engines.md](examples/engines.md) for your own loop, Unreal, Godot and Unity.
 
-## Test
+## Unreal Engine plugin
+Copy `unreal/TrueLimit` into your project's `Plugins` folder and enable it. Every frame it reads the frame limit and
+V-Sync from `UGameUserSettings`, checks whether AMD FSR, Intel XeFG or NVIDIA DLSS frame generation is on, and sets
+`t.MaxFPS` to the real-frame target (re-applying it after `ApplySettings`). Console variables: `tl.Enable`,
+`tl.Multiplier`, `tl.RefreshHz`. Blueprint: `TrueLimit Subsystem > Get Real Frame Target / Is Frame Generation On`.
+Written for Unreal Engine 5; see the status note below for what has been checked.
 
+## Measure a real game
 ```
-build_test.bat                                                        (Windows, MSVC)
+powershell -ExecutionPolicy Bypass -File tools\measure.ps1 -PresentMon C:\Tools\PresentMon.exe -Process MyGame.exe -Seconds 30 -Out with.csv
+powershell -ExecutionPolicy Bypass -File tools\measure.ps1 -Csv without.csv,with.csv
+```
+PresentMon (Intel, MIT) isn't included; get it from github.com/GameTechDev/PresentMon/releases.
+
+## Test
+```
+build_test.bat                                                        (Windows: MSVC, C API DLL, clang)
 c++ -std=c++17 -O2 -pthread -Iinclude tests/simulate.cpp -o simulate  (Linux/macOS)
 ```
-
-The test checks the math and runs a fake game loop. Sample run on Windows (MSVC 2022, 60 Hz display), all checks passed:
-
-```
-limit 60 + V-Sync, 2x, work 10-20 ms: 60.0 on screen (30.0 real + 30.0 generated), jitter 0.01 ms
-same, low-power mode (no busy wait):  60.0 on screen (30.0 real + 30.0 generated), jitter 0.26 ms
-limit 120, 3x asked (capped to 2x):   120.0 on screen (60.0 real + 60.0 generated)
-fine on average, every 10th frame 45 ms: NOT holding (reported by the slow frames)
-after a 200 ms hitch, shortest of the next 10 frames: 33.3 ms
-```
+GitHub Actions builds on Windows, Linux (gcc, clang) and macOS. On shared CI machines only the math checks are
+required; the timing runs are informative.
 
 ## Honest limits
 - It decides **when real frames start**; it doesn't generate frames or change how a generator works.
-- The tests use fake CPU work and the same clock the pacer uses: the tiny jitter numbers show the waiting is precise,
-  not that frames reach the screen evenly. That has to be measured in a real game, especially when the GPU is the
+- The tests and the demo use fake CPU work and the same clock the pacer uses: they show the waiting is precise, not
+  that frames reach the screen evenly. Measure a real game (`tools/measure.ps1`), especially when the GPU is the
   bottleneck.
-- In Unreal (and most engines with a built-in limiter) the practical part is the math: set the engine's limit to
+- In Unreal (and most engines with a built-in limiter) the practical part is the math: the engine's limit set to
   `RealFrameTarget()`. The precise `Wait()` pacing matters most for custom engines and loops.
-- `DetectRefreshHz()` reads the primary display only; on variable-refresh (G-Sync/FreeSync) monitors it returns the
-  maximum rate. Pass the right rate yourself in those cases.
+- `DetectRefreshHz()` reads the primary display only; on variable-refresh monitors it returns the maximum rate. Pass
+  the right rate yourself in those cases.
 - On Windows before 10 (1803) there is no high-resolution timer: TrueLimit falls back to a 1 ms system timer and a
   longer busy wait, so pacing is less exact there.
 - If your frame generator already paces itself with V-Sync (some FSR 3 setups halve the game's rate on their own),

@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Build and test (MSVC, C API DLL)
+        shell: cmd
+        run: |
+          if not exist build mkdir build
+          cl /nologo /std:c++17 /O2 /EHsc /W4 /WX /I include tests\simulate.cpp /Fobuild\ /Febuild\simulate.exe || exit /b 1
+          build\simulate.exe --math-only || exit /b 1
+          cl /nologo /LD /std:c++17 /O2 /EHsc /W4 /WX /DTRUELIMIT_BUILD_DLL /I include src\truelimit_c.cpp /Fobuild\ /Febuild\truelimit.dll || exit /b 1
+          cl /nologo /std:c11 /O2 /W4 /WX /DTRUELIMIT_DLL /I include tests\c_api.c /Fobuild\ /Febuild\c_api.exe build\truelimit.lib || exit /b 1
+      - name: Timing runs (informative on shared machines)
+        continue-on-error: true
+        shell: cmd
+        run: build\simulate.exe && build\c_api.exe
+
+  unix:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            cxx: g++
+            cc: gcc
+          - os: ubuntu-latest
+            cxx: clang++
+            cc: clang
+          - os: macos-latest
+            cxx: clang++
+            cc: clang
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test (${{ matrix.cxx }})
+        run: |
+          mkdir -p build
+          ${{ matrix.cxx }} -std=c++17 -O2 -Wall -Wextra -pthread -Iinclude tests/simulate.cpp -o build/simulate
+          ./build/simulate --math-only
+          ${{ matrix.cxx }} -shared -fPIC -std=c++17 -O2 -Wall -Wextra -pthread -DTRUELIMIT_BUILD_DLL -Iinclude src/truelimit_c.cpp -o build/libtruelimit.so
+          ${{ matrix.cc }} -std=c11 -O2 -Wall -Wextra -Iinclude tests/c_api.c -Lbuild -ltruelimit -lm -Wl,-rpath,"$PWD/build" -o build/c_api
+      - name: Timing runs (informative on shared machines)
+        continue-on-error: true
+        run: ./build/simulate && ./build/c_api

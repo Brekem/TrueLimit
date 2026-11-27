@@ -1,0 +1,23 @@
+{
+	"FileVersion": 3,
+	"Version": 2,
+	"VersionName": "0.2.0",
+	"FriendlyName": "TrueLimit",
+	"Description": "A frame limiter that understands frame generation: with frame generation on, the frame limit (or V-Sync) caps what reaches the screen, so 60 + 2x = 30 real + 30 generated. Never more than 50% generated.",
+	"Category": "Rendering",
+	"CreatedBy": "Brekem",
+	"CreatedByURL": "",
+	"DocsURL": "",
+	"MarketplaceURL": "",
+	"SupportURL": "",
+	"CanContainContent": false,
+	"IsBetaVersion": true,
+	"Installed": false,
+	"Modules": [
+		{
+			"Name": "TrueLimit",
+			"Type": "Runtime",
+			"LoadingPhase": "PostEngineInit"
+		}
+	]
+}

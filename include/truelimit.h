@@ -34,6 +34,11 @@
 #ifndef TRUELIMIT_H
 #define TRUELIMIT_H
 
+#define TRUELIMIT_VERSION_MAJOR 0
+#define TRUELIMIT_VERSION_MINOR 2
+#define TRUELIMIT_VERSION_PATCH 0
+#define TRUELIMIT_VERSION "0.2.0"
+
 #include <cstdint>
 #include <mutex>
 #include <vector>
@@ -58,6 +63,12 @@ namespace tl
          * 0 = sleep only: saves CPU and battery, pacing is slightly less exact.
          */
         double spin_ms = 1.0;
+        /**
+         * Variable refresh (G-Sync, FreeSync, VRR) is on. The screen target is kept a little under the refresh rate
+         * (VrrCap) so the display stays in its variable range, and suggestions don't need to divide the refresh rate.
+         * Takes priority over vsync for the cap. Needs refresh_hz.
+         */
+        bool vrr = false;
     };
 
     struct Stats
@@ -102,7 +113,13 @@ namespace tl
     /** config.multiplier clamped to 1..kMaxMultiplier. */
     int EffectiveMultiplier(const Config& config);
 
-    /** The screen target after V-Sync is applied. 0 = uncapped. */
+    /**
+     * Screen cap for a variable-refresh display: refresh - refresh^2 / 3600 (60 -> 59, 120 -> 116, 144 -> ~138,
+     * 240 -> ~224), a common rule of thumb for staying inside the variable range. 0 if refresh_hz is unknown.
+     */
+    double VrrCap(double refresh_hz);
+
+    /** The screen target after V-Sync / VRR is applied. 0 = uncapped. */
     double OutputTarget(const Config& config);
 
     /** Real frames per second to cap at: OutputTarget / EffectiveMultiplier. 0 = uncapped. */
@@ -174,9 +191,9 @@ namespace tl
         bool use_reported_ = false;
 
         // Timer (used only by the Wait() thread).
-        void* timer_ = nullptr;        // Windows waitable timer
+        [[maybe_unused]] void* timer_ = nullptr;        // Windows waitable timer
         bool high_res_timer_ = true;   // false on Windows before 10 (1803): coarser timer, longer busy wait
-        void* winmm_ = nullptr;
+        [[maybe_unused]] void* winmm_ = nullptr;
     };
 }
 
@@ -229,7 +246,7 @@ namespace tl
         inline bool SameConfig(const Config& a, const Config& b)
         {
             return a.target_fps == b.target_fps && a.multiplier == b.multiplier && a.vsync == b.vsync &&
-                a.refresh_hz == b.refresh_hz && a.spin_ms == b.spin_ms;
+                a.refresh_hz == b.refresh_hz && a.spin_ms == b.spin_ms && a.vrr == b.vrr;
         }
     }
 
@@ -238,9 +255,19 @@ namespace tl
         return std::min(std::max(1, c.multiplier), kMaxMultiplier);
     }
 
+    double VrrCap(double refresh_hz)
+    {
+        return refresh_hz > 0.0 ? refresh_hz - refresh_hz * refresh_hz / 3600.0 : 0.0;
+    }
+
     double OutputTarget(const Config& c)
     {
         const double limit = c.target_fps > 0.0 ? c.target_fps : 0.0;
+        if (c.vrr && c.refresh_hz > 0.0)
+        {
+            const double cap = VrrCap(c.refresh_hz);
+            return limit > 0.0 ? std::min(limit, cap) : cap;
+        }
         if (c.vsync && c.refresh_hz > 0.0)
         {
             return limit > 0.0 ? std::min(limit, c.refresh_hz) : c.refresh_hz;
@@ -261,7 +288,7 @@ namespace tl
         {
             return 0.0;
         }
-        if (c.vsync && c.refresh_hz > 0.0)
+        if (c.vsync && !c.vrr && c.refresh_hz > 0.0)
         {
             // Screen target = refresh / j; real = refresh / (j * m). Smallest j the machine can hold.
             for (int j = 1; j <= 16; ++j)
@@ -273,7 +300,8 @@ namespace tl
             }
             return 0.0;
         }
-        return std::floor(achievable_real_fps) * m;
+        const double suggestion = std::floor(achievable_real_fps) * m;
+        return c.vrr && c.refresh_hz > 0.0 ? std::min(suggestion, VrrCap(c.refresh_hz)) : suggestion;
     }
 
     double DetectRefreshHz()
