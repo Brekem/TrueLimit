@@ -172,6 +172,25 @@ int main(int argc, char** argv)
         return failures == 0 ? 0 : 1;
     }
 
+    {
+        // How good is this machine's clock? (Shared CI machines can be much worse than a real PC.)
+        double sleep_over = 0.0, work_over = 0.0, worst_sleep = 0.0;
+        const int n = 50;
+        for (int i = 0; i < n; ++i)
+        {
+            auto t0 = std::chrono::steady_clock::now();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            const double slept = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            sleep_over += slept - 5.0;
+            worst_sleep = std::fmax(worst_sleep, slept - 5.0);
+            t0 = std::chrono::steady_clock::now();
+            Work(10.0);
+            work_over += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() - 10.0;
+        }
+        std::printf("\nThis machine: a 5 ms sleep overshoots by %.2f ms on average (worst %.2f ms); 10 ms of busy work overshoots by %.2f ms\n",
+            sleep_over / n, worst_sleep, work_over / n);
+    }
+
     std::printf("\nPacing (fake game, a few seconds each)\n");
     {
         tl::Pacer pacer;
