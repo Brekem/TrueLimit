@@ -1,5 +1,5 @@
 @echo off
-rem Builds and runs the Brekem Generation test with MSVC. Set VCVARS if Visual Studio is somewhere else.
+rem Builds and runs the TrueLimit test with MSVC. Set VCVARS if Visual Studio is somewhere else.
 cd /d "%~dp0"
 if "%VCVARS%"=="" set "VCVARS=C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat"
 if not exist "%VCVARS%" set "VCVARS=F:\VisualStudio\2022\Community\VC\Auxiliary\Build\vcvars64.bat"

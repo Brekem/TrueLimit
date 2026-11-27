@@ -1,13 +1,15 @@
-// Brekem Generation test: checks the math and runs a fake game loop with frame generation.
-// Build (Windows, MSVC):  cl /std:c++17 /O2 /EHsc /I include tests\simulate.cpp
-// Build (gcc/clang):      c++ -std=c++17 -O2 -Iinclude tests/simulate.cpp -o simulate
-#define BREKEM_GENERATION_IMPLEMENTATION
-#include "brekem_generation.h"
+// TrueLimit test: checks the math and runs a fake game loop with frame generation.
+// Build (Windows, MSVC):  cl /std:c++17 /O2 /EHsc /I include tests\simulate.cpp   (or run build_test.bat)
+// Build (gcc/clang):      c++ -std=c++17 -O2 -pthread -Iinclude tests/simulate.cpp -o simulate
+#define TRUELIMIT_IMPLEMENTATION
+#include "truelimit.h"
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <random>
+#include <thread>
 
 namespace
 {
@@ -33,35 +35,43 @@ namespace
         }
     }
 
-    bkgen::Stats Run(bkgen::Pacer& pacer, double seconds, double work_min_ms, double work_max_ms, double hitch_ms = 0.0,
-        double* min_interval_after_hitch = nullptr)
+    struct RunOptions
+    {
+        double seconds = 3.0;
+        double work_min_ms = 10.0;
+        double work_max_ms = 20.0;
+        int slow_every = 0;          // every Nth frame takes slow_ms instead
+        double slow_ms = 0.0;
+        double hitch_ms = 0.0;       // one long frame halfway through
+        double* min_interval_after_hitch = nullptr;
+    };
+
+    tl::Stats Run(tl::Pacer& pacer, const RunOptions& o)
     {
         std::mt19937 rng(7);
-        std::uniform_real_distribution<double> dist(work_min_ms, work_max_ms);
+        std::uniform_real_distribution<double> dist(o.work_min_ms, o.work_max_ms);
         const auto start = std::chrono::steady_clock::now();
         auto last = start;
         bool hitched = false;
         int after_hitch = 0;
-        while (std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < seconds)
+        for (int frame = 1; std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < o.seconds; ++frame)
         {
             pacer.Wait();
             const auto now = std::chrono::steady_clock::now();
             const double interval = std::chrono::duration<double, std::milli>(now - last).count();
             last = now;
-            if (hitched && after_hitch > 0 && after_hitch <= 10 && min_interval_after_hitch)
+            if (hitched && ++after_hitch >= 2 && after_hitch <= 11 && o.min_interval_after_hitch)
             {
-                *min_interval_after_hitch = std::fmin(*min_interval_after_hitch, interval);
+                *o.min_interval_after_hitch = std::fmin(*o.min_interval_after_hitch, interval);
             }
-            if (hitched)
-            {
-                ++after_hitch;
-            }
-            const bool hitch_now = hitch_ms > 0.0 && !hitched &&
-                std::chrono::duration<double>(now - start).count() > seconds / 2;
-            if (hitch_now)
+            if (o.hitch_ms > 0.0 && !hitched && std::chrono::duration<double>(now - start).count() > o.seconds / 2)
             {
                 hitched = true;
-                Work(hitch_ms);
+                Work(o.hitch_ms);
+            }
+            else if (o.slow_every > 0 && frame % o.slow_every == 0)
+            {
+                Work(o.slow_ms);
             }
             else
             {
@@ -71,41 +81,46 @@ namespace
         return pacer.GetStats();
     }
 
-    void Print(const char* name, const bkgen::Stats& s)
+    void Print(const char* name, const tl::Stats& s)
     {
-        std::printf("      %s: %.1f fps on screen (%.1f real + %.1f generated), 1%% low %.1f, jitter %.2f ms, target %.1f real%s",
-            name, s.output_fps, s.real_fps, s.generated_fps, s.one_percent_low_fps, s.jitter_ms, s.real_target_fps,
-            s.holding_target ? "\n" : "");
+        std::printf("      %s: %.1f on screen (%.1f real + %.1f generated), 1%% low %.1f, jitter %.2f ms, target %.2f real",
+            name, s.output_fps, s.real_fps, s.generated_fps, s.one_percent_low_fps, s.jitter_ms, s.real_target_fps);
         if (!s.holding_target)
         {
-            std::printf(", NOT holding; suggested screen target %.1f\n", s.suggested_target_fps);
+            std::printf(", NOT holding (suggests %.1f on screen)", s.suggested_target_fps);
         }
+        std::printf("\n");
     }
 }
 
 int main()
 {
-    using bkgen::Config;
+    using tl::Config;
 
     std::printf("Math\n");
-    Check(bkgen::RealFrameTarget(Config{ 60, 2, false, 0 }) == 30, "limit 60, 2x -> 30 real");
-    Check(bkgen::RealFrameTarget(Config{ 120, 3, false, 0 }) == 60, "limit 120, 3x asked -> capped to 2x -> 60 real");
-    Check(bkgen::RealFrameTarget(Config{ 60, 4, true, 60 }) == 30, "4x asked is also capped: never over 50% generated");
-    Check(bkgen::EffectiveMultiplier(Config{ 60, 3, false, 0 }) == 2, "effective multiplier of 3x is 2");
-    Check(bkgen::RealFrameTarget(Config{ 0, 2, true, 60 }) == 30, "no limit, V-Sync 60 Hz, 2x -> 30 real");
-    Check(bkgen::RealFrameTarget(Config{ 144, 2, true, 60 }) == 30, "limit 144 but V-Sync 60 Hz, 2x -> 30 real");
-    Check(bkgen::RealFrameTarget(Config{ 60, 1, false, 0 }) == 60, "generation off -> 60 real");
-    Check(bkgen::RealFrameTarget(Config{ 0, 2, false, 0 }) == 0, "no limit, no V-Sync -> uncapped");
-    Check(bkgen::RealFrameTarget(Config{ 60, 0, false, 0 }) == 60, "multiplier 0 is treated as 1");
-    Check(bkgen::SuggestTarget(Config{ 60, 2, true, 60 }, 22) == 30, "V-Sync 60 Hz, 2x, machine does 22 -> 30 on screen");
-    Check(bkgen::SuggestTarget(Config{ 120, 2, true, 120 }, 45) == 60, "V-Sync 120 Hz, 2x, machine does 45 -> 60 on screen");
-    Check(bkgen::SuggestTarget(Config{ 60, 2, false, 0 }, 22.7) == 44, "no V-Sync, 2x, machine does 22.7 -> 44 on screen");
+    Check(tl::RealFrameTarget(Config{ 60, 2, false, 0 }) == 30, "limit 60, 2x -> 30 real");
+    Check(tl::RealFrameTarget(Config{ 120, 3, false, 0 }) == 60, "limit 120, 3x asked -> capped to 2x -> 60 real");
+    Check(tl::RealFrameTarget(Config{ 60, 4, true, 60 }) == 30, "4x asked is also capped: never plans over 50% generated");
+    Check(tl::EffectiveMultiplier(Config{ 60, 3, false, 0 }) == 2, "effective multiplier of 3x is 2");
+    Check(tl::RealFrameTarget(Config{ 0, 2, true, 60 }) == 30, "no limit, V-Sync 60 Hz, 2x -> 30 real");
+    Check(tl::RealFrameTarget(Config{ 144, 2, true, 60 }) == 30, "limit 144 but V-Sync 60 Hz, 2x -> 30 real");
+    Check(Near(tl::RealFrameTarget(Config{ 0, 2, true, 59.94 }), 29.97, 1e-9), "V-Sync 59.94 Hz, 2x -> 29.97 real (not 30)");
+    Check(tl::RealFrameTarget(Config{ 60, 1, false, 0 }) == 60, "generation off -> 60 real");
+    Check(tl::RealFrameTarget(Config{ 0, 2, false, 0 }) == 0, "no limit, no V-Sync -> uncapped");
+    Check(tl::RealFrameTarget(Config{ 60, 0, false, 0 }) == 60, "multiplier 0 is treated as 1");
+    Check(tl::SuggestTarget(Config{ 60, 2, true, 60 }, 22) == 30, "V-Sync 60 Hz, 2x, machine does 22 -> 30 on screen");
+    Check(tl::SuggestTarget(Config{ 120, 2, true, 120 }, 45) == 60, "V-Sync 120 Hz, 2x, machine does 45 -> 60 on screen");
+    Check(tl::SuggestTarget(Config{ 60, 2, false, 0 }, 22.7) == 44, "no V-Sync, 2x, machine does 22.7 -> 44 on screen");
+    const double hz = tl::DetectRefreshHz();
+    std::printf("      this PC's display: %.3f Hz\n", hz);
+    Check(hz > 20.0 && hz < 1000.0, "detects the refresh rate");
 
     std::printf("\nPacing (fake game, a few seconds each)\n");
     {
-        bkgen::Pacer pacer;
+        tl::Pacer pacer;
         pacer.Configure(Config{ 60, 2, true, 60 });
-        const bkgen::Stats s = Run(pacer, 3.0, 10.0, 20.0);
+        RunOptions o;
+        const tl::Stats s = Run(pacer, o);
         Print("limit 60 + V-Sync, 2x, work 10-20 ms", s);
         Check(Near(s.real_fps, 30.0, 0.6), "30 real fps");
         Check(Near(s.output_fps, 60.0, 1.2), "60 on screen");
@@ -113,41 +128,100 @@ int main()
         Check(s.holding_target, "holding the target");
     }
     {
-        bkgen::Pacer pacer;
+        tl::Pacer pacer;
+        Config c{ 60, 2, true, 60 };
+        c.spin_ms = 0.0;
+        pacer.Configure(c);
+        RunOptions o;
+        const tl::Stats s = Run(pacer, o);
+        Print("same, low-power mode (no busy wait)", s);
+        Check(Near(s.real_fps, 30.0, 1.0), "about 30 real fps without busy waiting");
+        Check(s.jitter_ms < 2.5, "still even (jitter under 2.5 ms)");
+    }
+    {
+        tl::Pacer pacer;
         pacer.Configure(Config{ 120, 3, false, 0 });
-        const bkgen::Stats s = Run(pacer, 3.0, 6.0, 14.0);
+        RunOptions o;
+        o.work_min_ms = 6.0;
+        o.work_max_ms = 14.0;
+        const tl::Stats s = Run(pacer, o);
         Print("limit 120, 3x asked (capped to 2x), work 6-14 ms", s);
         Check(Near(s.real_fps, 60.0, 1.2), "60 real fps");
         Check(s.generated_fps <= s.real_fps, "generated is at most half of the screen");
     }
     {
-        bkgen::Pacer pacer;
+        tl::Pacer pacer;
         pacer.Configure(Config{ 60, 2, false, 0 });
         for (int i = 0; i < 30; ++i)
         {
             pacer.Wait();
-            pacer.ReportGenerated(2);   // a generator stuck in 3x mode
+            pacer.ReportGenerated(2);   // a generator left in 3x mode
             Work(10.0);
         }
-        const bkgen::Stats s = pacer.GetStats();
+        const tl::Stats s = pacer.GetStats();
         Print("generator reports 2 generated per real frame", s);
         Check(s.over_half_generated, "flags more than 50% generated");
     }
     {
-        bkgen::Pacer pacer;
+        tl::Pacer pacer;
         pacer.Configure(Config{ 60, 2, true, 60 });
-        const bkgen::Stats s = Run(pacer, 2.0, 44.0, 46.0);
-        Print("limit 60 + V-Sync, 2x, slow machine (45 ms)", s);
+        RunOptions o;
+        o.seconds = 2.0;
+        o.work_min_ms = 44.0;
+        o.work_max_ms = 46.0;
+        const tl::Stats s = Run(pacer, o);
+        Print("slow machine (45 ms every frame)", s);
         Check(!s.holding_target, "reports it can't hold 30 real");
         Check(s.suggested_target_fps == 30, "suggests 30 on screen (15 real + 15 generated)");
     }
     {
-        bkgen::Pacer pacer;
+        tl::Pacer pacer;
+        pacer.Configure(Config{ 60, 2, true, 60 });
+        RunOptions o;
+        o.work_min_ms = 9.0;
+        o.work_max_ms = 11.0;
+        o.slow_every = 10;
+        o.slow_ms = 45.0;
+        const tl::Stats s = Run(pacer, o);
+        Print("fine on average, but every 10th frame takes 45 ms", s);
+        Check(!s.holding_target, "reports the hitches (judged by slow frames, not the average)");
+    }
+    {
+        tl::Pacer pacer;
         pacer.Configure(Config{ 60, 2, false, 0 });
         double min_after = 1e9;
-        Run(pacer, 3.0, 10.0, 12.0, 200.0, &min_after);
+        RunOptions o;
+        o.work_min_ms = 10.0;
+        o.work_max_ms = 12.0;
+        o.hitch_ms = 200.0;
+        o.min_interval_after_hitch = &min_after;
+        Run(pacer, o);
         std::printf("      after a 200 ms hitch, shortest of the next 10 frames: %.1f ms\n", min_after);
         Check(min_after > 30.0, "no burst of fast frames after a hitch");
+    }
+    {
+        tl::Pacer pacer;
+        pacer.Configure(Config{ 60, 2, false, 0 });
+        std::atomic<bool> done{ false };
+        std::atomic<int> reads{ 0 };
+        std::thread reader([&] {
+            while (!done)
+            {
+                const tl::Stats s = pacer.GetStats();
+                if (s.samples >= 0)
+                {
+                    ++reads;
+                }
+                pacer.ReportGenerated(1);
+            }
+        });
+        RunOptions o;
+        o.seconds = 2.0;
+        const tl::Stats s = Run(pacer, o);
+        done = true;
+        reader.join();
+        std::printf("      %d stats reads from another thread during the run\n", reads.load());
+        Check(reads > 100 && Near(s.real_fps, 30.0, 0.6), "stats from another thread while pacing (no crash, pacing intact)");
     }
 
     std::printf("\n%s (%d failed)\n", failures == 0 ? "ALL PASSED" : "SOME FAILED", failures);

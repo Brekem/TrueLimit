@@ -1,10 +1,10 @@
-# Hooking Brekem Generation into an engine
+# Hooking TrueLimit into an engine
 
 Two ways, pick one:
 
-- **A. Use the math only.** Your engine already has a frame limiter: set it to `bkgen::RealFrameTarget(config)` every
+- **A. Use the math only.** Your engine already has a frame limiter: set it to `tl::RealFrameTarget(config)` every
   time the player changes the frame limit, V-Sync, or frame generation. Easiest, works almost everywhere.
-- **B. Use the pacer.** Call `pacer.Wait()` at the start of every real frame and let Brekem Generation do the waiting.
+- **B. Use the pacer.** Call `pacer.Wait()` at the start of every real frame and let TrueLimit do the waiting.
   Use it when your engine's limiter is imprecise or you write your own loop. Turn the engine's limiter off.
 
 In both cases, update the config whenever an option changes.
@@ -12,14 +12,14 @@ In both cases, update the config whenever an option changes.
 ## Your own loop (C++)
 
 ```cpp
-#define BREKEM_GENERATION_IMPLEMENTATION   // in one .cpp only
-#include "brekem_generation.h"
+#define TRUELIMIT_IMPLEMENTATION   // in one .cpp only
+#include "truelimit.h"
 
-bkgen::Pacer pacer;
+tl::Pacer pacer;
 
 void OnOptionsChanged(double fpsLimit, bool frameGenOn, bool vsync, double refreshHz)
 {
-    pacer.Configure({ fpsLimit, frameGenOn ? 2 : 1, vsync, refreshHz });
+    pacer.Configure({ fpsLimit, frameGenOn ? 2 : 1, vsync, refreshHz });   // refreshHz: tl::DetectRefreshHz()
 }
 
 void GameLoop()
@@ -39,16 +39,16 @@ void GameLoop()
 Option A with the engine limiter:
 
 ```cpp
-#include "brekem_generation.h"   // BREKEM_GENERATION_IMPLEMENTATION in one .cpp of your module
+#include "truelimit.h"   // TRUELIMIT_IMPLEMENTATION in one .cpp of your module
 
 void ApplyFrameLimit(float FpsLimit, bool bFrameGen, bool bVSync)
 {
-    bkgen::Config C;
+    tl::Config C;
     C.target_fps = FpsLimit;              // UGameUserSettings::GetFrameRateLimit(); 0 = unlimited
     C.multiplier = bFrameGen ? 2 : 1;     // e.g. r.FidelityFX.FI.Enabled / r.XeFG.Enabled / r.Streamline.DLSSG.Enable
     C.vsync = bVSync;
-    C.refresh_hz = 60.0;                  // read the monitor's real rate on your platform
-    const double Real = bkgen::RealFrameTarget(C);
+    C.refresh_hz = tl::DetectRefreshHz();  // exact rate (59.94 is not 60)
+    const double Real = tl::RealFrameTarget(C);
     GEngine->SetMaxFPS(static_cast<float>(Real));   // same as t.MaxFPS; 0 = unlimited
 }
 ```
@@ -97,4 +97,4 @@ void Apply(double targetFps, bool frameGen)
   what `SuggestTarget` returns when the machine can't hold the current target.
 - Frame generation feels best with at least ~60 real fps. 30 + 30 looks like 60 but still responds like 30; say so in
   your options menu.
-- Brekem Generation doesn't change how frames are generated; it only decides when each real frame starts.
+- TrueLimit doesn't change how frames are generated; it only decides when each real frame starts.
